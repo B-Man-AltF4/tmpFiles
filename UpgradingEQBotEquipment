@@ -1,0 +1,1176 @@
+# Upgrading EQBotEquipment 1.0.2
+
+## Purpose
+
+This document is a phased implementation plan for turning EQBotEquipment 1.0.2 from a one-target console utility into a safe Windows bot-roster and loadout manager for EQEmu + ProjectEQ.
+
+### Primary product goal
+
+> After initial setup, equip an entire saved bot group or raid roster for leveling or for the next raid in one short guided operation, without selecting profiles bot by bot.
+
+The tool exists so the user can concentrate on encounter mechanics and the player's own equipment rather than repeatedly managing every bot slot. Its primary workflow intentionally grants progression-appropriate template equipment directly; it is not required to simulate normal loot distribution.
+
+In the default mode, every authorized roster member may receive its complete class loadout even when the raid did not physically drop enough copies. This is intentionally **not** a loot-bidding, loot-rotation, scarcity, or inventory-ownership system.
+
+For this goal:
+
+- **Pre-raid best available** means the best validated class/role loadout using sources allowed before the selected raid checkpoint.
+- **Post-raid best available** means the previous source pool plus all validated gear sources unlocked by completing the selected raid's configured required encounters.
+- **Expansion-final BiS** means the best validated loadout using every enabled source through that expansion.
+- A post-raid set must never include loot from a later raid merely because the bot meets its level requirement.
+- Raid completion is a progression entitlement: after the user confirms that the required bosses are defeated, the tool may grant the complete post-raid loadout without tracking which items physically dropped.
+- Pre-raid is relative to the selected next raid: after Plane of Fear is complete, the pre-raid set for Plane of Hate includes eligible Plane of Fear gear rather than resetting the roster to the original Classic pre-raid set.
+
+### Required day-to-day workflows
+
+#### Equip for leveling
+
+1. Select a saved group/roster, current level cohort, or all bots owned by a character.
+2. Select `Level 10`, `20`, `30`, `40`, `50`, `60`, `65`, or `70`.
+3. The tool automatically resolves the correct class/role loadout for every bot.
+4. Review one automatically generated dry run.
+5. In database-only mode, camp the selected bots and then select **I have camped every selected bot — Apply to Entire Group**; otherwise select **Apply to Entire Group**.
+6. Receive one completion report and resummon the bots; handle individual bots only when a blocking exception exists.
+
+#### Prepare for a raid
+
+1. Select the saved group/raid roster and the next raid checkpoint.
+2. Select **Equip Pre-Raid Best Available**.
+3. The tool resolves every class/loadout and displays one roster preview.
+4. In database-only mode, camp the selected bots before using the explicit camp-and-apply action.
+5. After successful verification, resummon the bots and enter the raid.
+
+#### Advance after defeating a raid
+
+1. Open the current raid checkpoint and mark its configured required encounters complete, or select **Mark Raid Complete**. This unlocks sources but does not change equipment by itself.
+2. Select **Equip Post-Raid Best Available**.
+3. The tool adds the completed raid's source pool, recomputes each bot's best loadout, and previews only the changed slots.
+4. Camp the selected bots first when using database-only mode, then apply the whole-roster upgrade.
+5. After verification, resummon the bots and advance the unchanged roster to the next raid checkpoint.
+
+No primary workflow should require choosing 16 class profiles manually, opening 23 slots per bot, recording actual drops, or rebuilding a raid roster.
+
+### Goal-level success criteria
+
+- After one-time connection, roster, and catalog setup, common equipping takes no more than four intentional in-app actions: choose target, choose milestone, choose leveling/pre-raid/post-raid mode (which automatically generates the preview), and apply. Required in-game camp/resummon steps are external safety actions and are not counted as extra profile-management work.
+- A 4–5 bot group requires no per-bot interaction when every class/role mapping validates.
+- A raid-sized roster uses the same workflow and exposes progress rather than additional profile-selection steps.
+- Target performance on a local database is under 30 seconds for a 5-bot group and under 2 minutes for a 54–71 bot roster; these targets must be benchmarked and adjusted for remote databases.
+- The result clearly identifies changed, unchanged, blocked, and failed bots and tells the user whether bots must be resummoned.
+- Every apply operation has a restorable before-state and cannot leave one bot partially updated.
+- Applying an earlier milestone does not silently downgrade better later-tier equipment unless the user chooses an explicit exact-reset mode.
+
+### MVP non-goals
+
+- Equipping the player character.
+- Tracking, bidding, or distributing actual raid drops.
+- Requiring internet access during a normal equip operation.
+- Automatically detecting raid victories from the zone server; manual completion confirmation is sufficient initially.
+- Producing a unique full loadout after every individual boss when a checkpoint plus item-source delta is sufficient.
+- Automatically selecting encounter-specific resist/utility sets in the first usable release.
+
+The intended outcomes are:
+
+- Scan and display every bot available to the selected accounts or characters.
+- Search, filter, sort, and multi-select bots without stepping through console menus.
+- Organize bots into editable level cohorts and reusable raid rosters.
+- Maintain class-aware loadout bundles for levels 10, 20, 30, 40, 50, 60, 65, and 70.
+- Maintain pre-raid and cumulative post-raid progression loadouts after level 50.
+- Apply one milestone, such as **Best Available Through Plane of Fear**, across a mixed-class bot roster in one operation.
+- Preview every slot change, preserve or replace existing instance data intentionally, create restorable snapshots, and report partial failures clearly.
+- Keep the UI responsive and show determinate progress while scanning, validating, and applying equipment.
+
+This is a roadmap, not a claim that verified best-in-slot profiles already exist. A trustworthy catalog must be researched, reviewed, and validated against the target server's actual ProjectEQ database.
+
+---
+
+## Reviewed baseline
+
+This plan was prepared after reviewing:
+
+- EQBotEquipment tag `1.0.2-add-magelo-import`, commit `258d5efa10bba03c3233bdc0323be38704a7cae0` (2025-01-28).
+- EQEmu Server commit `b69fa9cbcd7517f5f9d909d93de4778164268f0d` (2026-07-19).
+- ProjectEQ quest content commit `b3e34b84457d570401ea954ddd66de19179d0e41` (2026-07-27).
+- Public gear-reference pages available during this review, especially Project 1999 pre-planar, planar, Kunark, Velious armor, and Plane of Fear references.
+
+Because all three projects evolve, the application must detect schema and data compatibility at runtime rather than assume these exact revisions forever.
+
+---
+
+## What EQBotEquipment 1.0.2 does today
+
+The existing application is a small VB.NET 8 console program:
+
+1. Load `Data.xml` from the executable directory.
+2. Import legacy EQItems `.bot` files from a `profiles` folder.
+3. Open one MySQL connection using credentials stored in `Data.xml`.
+4. Prompt for one account.
+5. Prompt for one owning character.
+6. Prompt for one bot or the player character.
+7. Show profiles matching that class.
+8. Resolve each nonzero profile item with a separate query.
+9. Display a text preview.
+10. Delete inventory records and insert the selected profile in one transaction.
+
+The bundled catalog contains 178 predefined profiles. It includes Defiant profiles for all 16 classes at levels 1, 5, 15, 26, 37, 48, 59, and 70, plus assorted `Low`, `Mid`, `High`, and `Uber` profiles. Those names do **not** establish expansion legality, source, raid tier, or genuine BiS status. One catalog anomaly is `Beastlord_Mid_Level` assigned to the Berserker class identifier; catalog migration must flag rather than silently accept inconsistencies like this.
+
+### Important limitations and hazards in 1.0.2
+
+- It is console-only and equips one target at a time.
+- Bot scanning is restricted to one owner character at a time.
+- There is no level in the bot list query, no cohort model, no roster model, and no batch selection.
+- Profile records only contain class, name, and 23 positional item IDs.
+- Profiles do not identify expansion, level bracket, source raid, role, revision, evidence, or validation status.
+- SQL values are interpolated instead of parameterized.
+- MySQL credentials are stored in plaintext alongside profiles.
+- `GetString()` is used for numeric bot race and class fields.
+- Item metadata is queried one item at a time.
+- Missing item IDs do not stop profile construction.
+- Magelo import uses a fragile HTML regular expression, performs synchronous network I/O, has no useful timeout/cancellation flow, and can create an all-zero profile when parsing fails.
+- For bots, the current write path deletes **all** inventory rows and inserts only nonzero profile entries. Existing items, augments, charges, dyes, attunement, custom data, and ornaments can be destroyed.
+- Current inserts only write `bot_id`, `slot_id`, and `item_id`, although modern `bot_inventories` stores instance charges, color, attunement, custom data, ornaments, and six augments.
+- A profile value of `0` means an intentionally empty item at that positional slot; array index `0` independently means the Charm slot. New models must keep these concepts distinct.
+- The application has no automated tests, no dry run, no durable audit trail, no undo operation, and no concurrency protection.
+
+These issues should be corrected before adding mass application. Scaling the current delete-and-insert loop directly would multiply data-loss risk.
+
+---
+
+## EQEmu bot behavior that constrains the design
+
+### Inventory persistence
+
+Modern EQEmu stores one equipment row per bot and slot in `bot_inventories`. In addition to its auto-increment key, bot ID, slot ID, and item ID, each row can contain:
+
+- Instance charges and color.
+- Attuned/no-drop instance state.
+- Custom instance data.
+- Ornament icon, ID file, and hero model.
+- Augment IDs 1 through 6.
+
+EQEmu loads only equipment slots 0 through 22. Invalid item IDs are logged and skipped. Item instances are then placed into the requested slot. Loading a database row is **not** a substitute for the validation performed when an owner gives an item to a bot in game.
+
+### Validation that a direct database tool must reproduce
+
+Current in-game bot trade and `^itemuse` code checks important constraints that a direct minimal insert can bypass. The planner must validate at least:
+
+- Item exists and is an equippable common item.
+- Requested slot is within 0–22 and is allowed by the item's slot bitmask.
+- Bot class is allowed unless `Bots:AllowBotEquipAnyClassGear` is enabled.
+- Bot race is allowed unless `Bots:AllowBotEquipAnyRaceGear` is enabled.
+- `ReqLevel` does not exceed the bot's effective level.
+- Lore item and lore-group conflicts do not exist across the resulting loadout, including augments.
+- A secondary weapon is not assigned when the class cannot dual wield.
+- A two-handed primary does not coexist with a secondary item.
+- Augments exist and are valid for the parent item and socket when augment support is enabled.
+- Stack and charge semantics are valid; EQEmu maps unlimited charges through `INT16_MAX` and forces at least one charge for stackable items loaded with zero.
+- Attuneable equipment is handled consistently.
+
+The validator must read the target server's bot rules and honor them. It must not hard-code stricter or looser policy than the server without showing the difference to the user.
+
+### Spawned bots and concurrency
+
+An external database edit does not replace the equipment already held in a spawned bot's memory. The bot can continue using old bonuses until it is camped and respawned, while later server saves or in-game inventory actions may conflict with the external write. Persistent fields such as last zone and last spawn are not a reliable proof that a bot is currently active.
+
+Safe default policy:
+
+1. Require selected bots to be camped/despawned before applying gear.
+2. In database-only mode, make the final action a single explicit **I have camped every selected bot — Apply to Entire Group** button because persistent database fields cannot prove live state. Do not add one confirmation per bot.
+3. If the user confirms incorrectly, the write may still succeed but the spawned bot can retain stale in-memory equipment until respawn; report this explicitly and never silently skip a bot.
+4. Display a mandatory preflight reminder and confirmation.
+5. Prefer a future server-side integration or authenticated companion endpoint for authoritative online-state checks and live reloads.
+6. Never claim that a database-only GUI can reliably detect every spawned bot unless that integration exists.
+
+### Level and AA behavior
+
+Bots have a stored level in `bot_data`. Depending on `Bots:BotLevelsWithOwner` and server behavior, effective level can change when spawned. Cohort membership therefore needs an explicit policy:
+
+- **Dynamic cohort:** recompute from the current database/effective level at each scan.
+- **Pinned cohort:** retain manual membership despite later level changes.
+- **Hybrid:** suggest moves when a bot crosses a boundary, but require approval.
+
+Bot AAs are recalculated automatically from class, level, race/deity eligibility, and expansion rules. EQBotEquipment does not need to buy or assign bot AAs. The UI should nevertheless display `Bots:BotExpansionSettings`, `Expansion:CurrentExpansion`, and `Expansion:UseCurrentExpansionAAOnly` because an incorrectly configured server can make bots stronger than the intended gear era.
+
+### Carry weight
+
+EQEmu can calculate equipped weight for bots, but player encumbrance and monk weight penalties are not generally applied to bots in the same way. Weight should be displayed as informational data, not used as a default loadout rejection rule.
+
+---
+
+## Product terminology
+
+Use these terms consistently in code and UI:
+
+- **Bot:** A row from `bot_data` owned by a character.
+- **Owner:** The player character referenced by `bot_data.owner_id`.
+- **Level bracket:** One of the target anchors: 10, 20, 30, 40, 50, 60, 65, or 70.
+- **Cohort:** A user-editable set of bots associated with a bracket or purpose. Cohorts are organizational, not inferred truth.
+- **Roster:** A named set of bots selected for a group or raid, independent of level cohort.
+- **Role:** An optional persistent specialization within a class, such as tank or damage. For the first usable release, each class has one canonical default role/loadout and the role is chosen at most once when the bot joins a roster. Multiple role variants are later catalog work and must never add a prompt to every apply operation.
+- **Loadout:** One class/role-specific set of slot assignments.
+- **Loadout bundle:** A named collection containing one applicable loadout per class/role for a common milestone, for example `Classic / Best Available Through Plane of Fear`.
+- **Pre-raid best available:** The best loadout from sources that precede the selected raid checkpoint.
+- **Post-raid best available:** The best loadout after adding sources unlocked by the completed raid checkpoint.
+- **Raid checkpoint:** A progression milestone with required encounters, optional encounters, pre-raid source rules, post-raid source rules, and a next checkpoint.
+- **Tier:** Level, pre-raid, raid, resistance, utility, or custom progression stage.
+- **Apply plan:** The fully resolved bot-by-bot, slot-by-slot change set produced before any write.
+- **Snapshot:** A complete copy of affected inventory rows before an operation.
+- **Catalog:** Versioned loadouts, bundles, source evidence, and validation metadata.
+
+Catalog variants:
+
+- **Era-authentic:** only items available in the selected expansion timeline; no later Defiant or anachronistic gear.
+- **Unrestricted:** any server-enabled item meeting the configured level/class policy, regardless of original era.
+- **Budget/quest-only:** intentionally restricted source sets for alternative leveling styles.
+
+Use full raid names as canonical labels and store aliases separately. `PoF` is ambiguous because it can mean Plane of Fear or Plane of Fire; the UI should show `Plane of Fear (fearplane)` or `Plane of Fire (pofire)`, never only `PoF`.
+
+---
+
+## Target UI and user experience
+
+### Recommended UI technology
+
+Keep the backend on .NET and make the first supported client a Windows desktop application. A practical route is:
+
+- .NET 8 or a currently supported .NET LTS target.
+- WPF with MVVM for a mature Windows-first grid/tree experience, or Avalonia if cross-platform support is an explicit goal.
+- Separate UI, application, domain, persistence, and infrastructure projects so the database and validation engine can be tested without opening a window.
+
+Do not put database calls in button handlers. All long operations should be asynchronous, cancellable where safe, and exposed through application services.
+
+### Main navigation
+
+1. **Quick Equip — default landing screen**
+   - Target selector: saved leveling group, saved raid roster, level cohort, or all bots for one owner. Offer the current in-game group only when authoritative server integration exists.
+   - Three primary action cards: **Equip for Leveling**, **Equip Pre-Raid Best Available**, and **Equip Post-Raid Best Available**.
+   - Leveling mode asks only for the level milestone and optional era-authentic versus unrestricted catalog.
+   - Raid mode shows current checkpoint, next checkpoint, required-boss completion, and the exact source pool before and after completion.
+   - Class and role mappings resolve automatically; unsupported or ambiguous bots appear as blocking exceptions before Apply is enabled.
+   - One compact roster summary shows bots changed, unchanged, blocked, slots changed, and whether any augments or instance metadata would be removed.
+   - Selecting one of the three primary actions automatically builds and displays the whole-group preview. **Apply to Entire Group** is then the dominant button; in database-only mode its label also confirms that all selected bots are camped. Per-slot editing is an advanced path.
+   - After commit, show **Advance to Next Raid**, **Restore**, and the camp/resummon instruction when applicable.
+
+2. **Dashboard**
+   - Connection and schema status.
+   - Current EQEmu expansion/rule summary.
+   - Bot count, equipped/empty/invalid counts, cohort counts, and recent operations.
+   - Warnings for outdated scans, unresolved items, active write lock, and missing backups.
+
+3. **Bots**
+   - Searchable virtualized grid of all visible bots.
+   - Columns: checkbox, bot name, ID, owner, account, level, bracket, class, race, role, cohort(s), roster(s), equipped slots, invalid slots, current bundle/tier if known, last scan, and warning state.
+   - Filters: account, owner, class, race, role, level/range, cohort, roster, equipment status, and profile assignment.
+   - Multi-select, select all filtered, invert selection, and saved views.
+   - Expand a row to show all 23 slots, item metadata, augment/ornament state, and validation warnings.
+
+4. **Cohorts**
+   - Default bracket cards: 10, 20, 30, 40, 50, 60, 65, 70.
+   - Drag/drop or Add/Remove controls for manual membership.
+   - Dynamic, pinned, and hybrid membership modes.
+   - Duplicate membership policy: allow tags across cohorts, but permit only one active level bracket assignment at a time.
+   - “Suggested moves” queue when bot levels change.
+
+5. **Raid rosters**
+   - Create named rosters such as `Classic Raid A`, `Velious Main`, or `GoD Progression`.
+   - Add/remove bots without changing their level cohort.
+   - Show role composition and class counts.
+   - Warn about missing tank, healer, slower, crowd control, resist profile, or other user-defined composition requirements.
+   - Clone a roster to experiment safely.
+
+6. **Loadouts**
+   - Searchable catalog by expansion, level bracket, tier, raid, class, role, slot, source, and validation status.
+   - A 23-slot visual editor with item search against the server database.
+   - Compare two loadouts or compare a loadout with one bot's current equipment.
+   - Alternatives per slot rather than pretending every slot has one universally correct item.
+   - Variant support: tank, melee DPS, caster DPS, healer, resist set, threat set, mana set, survivability set, and custom.
+
+7. **Bundles and progression**
+   - Timeline/tree: expansion → level → pre-raid → raid tiers.
+   - Selecting `Classic → Plane of Fear → Pre-Raid` or `Best Available Through Plane of Fear` resolves the appropriate class/role loadout for every selected bot.
+   - “Advance roster” compares the current assignment with the next selected raid tier and creates an apply plan.
+   - Back/forward movement is allowed but always previewed; moving backward must not silently destroy later-tier equipment.
+
+8. **Apply queue**
+   - Staged jobs with dry-run, validation, approval, application, and verification states.
+   - Expandable per-bot and per-slot details.
+   - Cancel before commit; after commit, use Restore rather than pretending cancellation can undo a write.
+
+9. **History and restore**
+   - Operation ID, timestamp, operator/machine, selected bots, bundle revision, validation result, before/after hash, and final outcome.
+   - One-click preview of a restore operation.
+   - Exportable human-readable report without exporting credentials.
+
+10. **Settings**
+   - Connection profiles, credential source, timeouts, read-only mode, backup retention, batch size, update policy, rule overrides, catalog locations, and privacy controls.
+
+### Progress and responsiveness
+
+Use two levels of progress:
+
+- **Overall progress:** `Bots completed / total bots`.
+- **Current bot progress:** `Slots validated or applied / slots planned`.
+
+Show phases such as:
+
+1. Scanning bots.
+2. Loading current inventories.
+3. Loading item metadata.
+4. Resolving class/role loadouts.
+5. Validating plans.
+6. Creating snapshots.
+7. Applying bot 12 of 48, slot 7 of 21.
+8. Verifying committed rows.
+
+Use a determinate progress bar whenever counts are known. Use an indeterminate spinner only for connection handshakes or unknown-duration external requests. Show elapsed time and a conservative estimate only after enough samples exist. Keep a scrolling operation log, but present actionable summaries rather than raw SQL errors by default.
+
+---
+
+## Proposed data model
+
+Do not overload `Data.xml` with every new concept. Keep a one-time legacy importer, then move to a versioned application catalog. SQLite is suitable for local app metadata; optionally support a shared MySQL metadata schema later.
+
+### Core records
+
+#### `BotRecord`
+
+- Bot ID, owner ID, owner name, account ID/name.
+- Name, class ID/name, race ID/name, stored level.
+- Effective-level source and last observed level.
+- Expansion bitmask and scan timestamp.
+- Current inventory summary and validation status.
+
+#### `Cohort`
+
+- Stable ID, name, description, type (`Level`, `Custom`, `Progression`).
+- Target level/min/max.
+- Membership mode (`Dynamic`, `Pinned`, `Hybrid`).
+- Rule expression for dynamic membership.
+
+#### `Roster`
+
+- Stable ID, name, description, expansion, intended raid/tier.
+- Bot membership and optional subgroup/role position.
+
+#### `RaidCheckpoint`
+
+- Stable ID, expansion, display name, canonical zone/event identity, and version/revamp state.
+- Ordered progression position plus previous and next checkpoint IDs.
+- Required encounters that must be marked complete before the normal post-raid action unlocks. By default, include every enabled loot-bearing boss assigned to that raid checkpoint.
+- Optional encounters that add sources only when separately marked complete.
+- Pre-raid source pool, newly unlocked raid source pool, and cumulative post-raid source pool.
+- Pre-raid and post-raid bundle revisions used for reproducible reapplication.
+
+#### `RosterProgressionState`
+
+- Roster ID, current checkpoint ID, next checkpoint ID, and last applied milestone.
+- Per-encounter completion state and completion timestamps for that roster.
+- Unlocked source IDs and the exact source-pool hash used to generate the current loadout.
+- Post-raid unlock state and optional administrator override with operator, timestamp, and audit reason.
+- Applied pre-raid/post-raid bundle revision and corresponding operation/snapshot ID.
+
+#### `Loadout`
+
+- Stable ID and revision.
+- Display name, class, optional race/deity restrictions, role/variant.
+- Level minimum/maximum and target bracket.
+- Expansion minimum/maximum.
+- Tier type (`Level`, `PreRaid`, `Raid`, `Resist`, `Utility`, `Custom`).
+- Raid/encounter canonical ID and aliases.
+- Exactly 23 explicit slot directives.
+- Evidence status and curator notes.
+
+#### `SlotDirective`
+
+A slot must use an explicit action rather than an ambiguous zero:
+
+- `Set(itemId, instancePolicy)`
+- `Clear`
+- `Preserve`
+- `SetIfUpgrade(itemId, comparisonPolicy)`
+- `ChooseFirstValid([candidate item IDs])`
+
+`Preserve` should be the safest default for unspecified slots. A complete replacement loadout must explicitly mark every slot as `Set` or `Clear`.
+
+For the first usable release, `SetIfUpgrade` uses deterministic progression metadata rather than an unproven runtime stat formula:
+
+- Replace an app-managed item from the same or an earlier milestone with the target candidate.
+- Preserve an item recognized as belonging to a later verified milestone.
+- Treat an item changed outside the application as unmanaged. The default quick path replaces it so the requested full milestone can be reached, but the whole-roster preview must prominently count unmanaged replacements and offer one operation-level **Preserve unmanaged items** toggle.
+- Never ask separately for every unmanaged slot. A dynamic class/role stat scorer is optional later and must be tested independently before becoming a default comparison policy.
+
+#### `LoadoutBundle`
+
+- Expansion, bracket, tier, raid/encounter, revision, and status.
+- Mapping from class + optional role variant to loadout revision.
+- Fallback policy when a class or role mapping is absent: **block by default**, never silently use another class.
+
+#### `EvidenceRecord`
+
+- Source URL or local reference.
+- Page title, publisher/community, access date, optional revision/permalink.
+- Extracted claim: item, class, slot, tier, raid/source.
+- License/terms note and whether automated retrieval is permitted.
+- Validation result against the local ProjectEQ database.
+- Human reviewer, review date, confidence, and notes.
+
+#### `Operation` and `OperationEntry`
+
+- Operation ID, state, timestamps, selected target query, catalog revision.
+- Per bot/slot before row, planned row, actual row, validation messages.
+- Snapshot reference and restore status.
+
+---
+
+## Assignment semantics
+
+### Level groups
+
+Default cohort rules should be configurable rather than assumed. Suggested initial exact-anchor policy:
+
+| Cohort | Default automatic rule | User control |
+|---|---:|---|
+| Level 10 | Level 10–19 | Add, remove, pin, or exclude |
+| Level 20 | Level 20–29 | Add, remove, pin, or exclude |
+| Level 30 | Level 30–39 | Add, remove, pin, or exclude |
+| Level 40 | Level 40–49 | Add, remove, pin, or exclude |
+| Level 50 | Level 50–59 | Add, remove, pin, or exclude |
+| Level 60 | Level 60–64 | Add, remove, pin, or exclude |
+| Level 65 | Level 65–69 | Add, remove, pin, or exclude |
+| Level 70 | Level 70 | Add, remove, pin, or exclude |
+
+The boundary policy must be visible and editable. A user may instead define exact-level cohorts or custom ranges. Manual exclusion must survive rescans.
+
+When a level bundle is selected:
+
+1. Resolve only bots in the chosen cohort or current filtered selection.
+2. Resolve a loadout by class and optional role.
+3. Show unmatched bots; do not skip them invisibly.
+4. Validate every resolved slot.
+5. Preview and apply only after approval.
+
+### Raid progression
+
+A raid progression node should be represented as a full canonical identity, for example:
+
+- Expansion: Classic.
+- Level cap: 50.
+- Tier: Raid.
+- Raid: Plane of Fear.
+- Zone short name: `fearplane`.
+- Stage: entry, farmed, or BiS.
+
+“Best Available Through Plane of Fear” is therefore a **bundle**, not one universal profile. It contains separate loadouts for every supported class and possibly role variants. Its source pool is the selected Classic pre-raid pool plus every Plane of Fear source enabled by the checkpoint's completion policy.
+
+The progression UI should support:
+
+- Apply the selected checkpoint's pre-raid bundle to the whole roster.
+- Track required and optional encounter completion without tracking individual item drops.
+- Treat **Mark Raid Complete** as confirmation that every configured required boss was defeated; show that boss list in the confirmation rather than hiding it.
+- Unlock the normal post-raid action only when all configured required encounters are complete; allow an audited administrator override.
+- Apply the cumulative post-raid bundle to the whole roster.
+- Compare the current post-raid bundle with the next raid's pre-raid bundle and show only actual slot differences.
+- Advance all, selected classes, or selected bots while preserving roster membership.
+- Keep better/current items using a user-selected preservation rule.
+- Maintain encounter-specific resist variants separately from normal BiS.
+- Roll back to the prior snapshot.
+
+Do not infer raid completion from gear alone. In the first usable release, the user explicitly marks encounters or the full raid complete. Server-side automatic completion detection is optional later.
+
+---
+
+## Internet and ProjectEQ BiS research workstream
+
+### Why research must be curated
+
+ProjectEQ quests contain scripted quest rewards and encounter mechanics, but normal NPC loot generally lives in the database through `npc_types → loottable → loottable_entries → lootdrop_entries`. Neither the quest repository nor EQEmu contains canonical class BiS lists.
+
+Public guides are useful candidate sources, not authoritative imports:
+
+- Project 1999 publishes strong classic-era references for pre-planar gear, planar gear (46+), Kunark gear (51+), Velious pre-raid/raid material, armor comparisons, raid encounters, and source drops.
+- Project 1999 mechanics, timeline, revamp state, race/class availability, and item IDs can differ from the target ProjectEQ server.
+- EQProgression appears relevant but blocked automated retrieval during this review.
+- Allakhazam exposes item, zone, quest, bestiary, and advanced searches, but should be treated as a research source rather than imported blindly.
+- RaidLoot, EQItems, Almar's Guides, and EQTraders may provide useful search, planning, leveling, or crafting evidence, but several blocked automated retrieval during this review. Respect each site's terms, robots policy, copyright, and rate limits.
+- Do not redistribute copied guide prose or bulk proprietary datasets. Store concise factual citations, selected item IDs, and links when permitted.
+
+### Required research matrix
+
+Research all 16 bot classes at every level bracket and progression checkpoint below. The catalog should be organized **by expansion first and meaningful raid checkpoint second**. Individual encounters remain independently selectable sources, but most should not require a separately hand-authored 23-slot loadout.
+
+#### Recommended granularity: expansion, checkpoint, then encounter
+
+Use this hierarchy:
+
+1. **Expansion branch** — Classic, Kunark, Velious, Luclin, Planes of Power, Legacy of Ykesha, Lost Dungeons of Norrath, Gates of Discord, Omens of War, or Dragons of Norrath.
+2. **Expansion pre-raid BiS** — the best class/role set available without raid loot under the configured solo/group/tradeskill rules.
+3. **Post-checkpoint best available** — a cumulative loadout using pre-raid sources plus all raid sources the user has marked cleared through that checkpoint.
+4. **Individual raid source/delta** — the encounter's item pool and only the slot changes it can introduce. This lets a user clear raids in a nonstandard order without maintaining another full catalog copy.
+5. **Expansion-final BiS** — the theoretical best set from every enabled source in that expansion and all permitted earlier expansions.
+6. **Encounter variants** — resist, bane, threat, click-effect, instrument, pet-focus, or other special sets kept separate from the normal cumulative BiS path.
+
+The UI should say **Best Available Through Plane of Fear**, not **Plane of Fear BiS**, unless the set is intentionally limited to items from that raid alone. “BiS” should normally be reserved for a declared source pool, especially an expansion-final pool.
+
+This hybrid model is preferable to a complete static loadout for every boss because:
+
+- Many raids within an expansion are parallel rather than strictly ordered.
+- A single boss often changes only one or two slots.
+- Full per-boss sets would multiply into hundreds of nearly identical loadouts across 16 classes and multiple role variants.
+- Defeating a raid unlocks possible drops; it does not prove that the roster obtained every item.
+- A cumulative source model allows `Fear cleared`, `Hate cleared`, or any custom combination and recomputes the best valid set deterministically.
+
+Each generated set must declare its acquisition mode:
+
+- **Progression unlock/admin-granted — primary and default:** completing a checkpoint authorizes the complete best-available loadout from that checkpoint's source pool. Eligible items are treated as available in unlimited quantities. This directly supports the main goal and deliberately does not model normal loot drops.
+- **Owned/farmed — optional future mode:** selects only items entered into a roster loot pool and decrements available quantities as they are assigned. This must not complicate or add prompts to the default quick-equip workflow.
+
+| Catalog object | Granularity | Full 23-slot set? | Purpose |
+|---|---|---:|---|
+| Pre-raid baseline | Per expansion + class/role | Yes | Starting point before raid loot |
+| Standard raid checkpoint | Per meaningful tier + class/role | Generated and publishable | One-click mass assignment such as `Best Available Through Plane of Fear` |
+| Individual raid | Per raid/event | Usually delta only | Adds its eligible item pool to any user-selected progression order |
+| Individual boss | Per encounter/source | No | Provenance, unlock state, and drop availability |
+| Expansion-final BiS | Per expansion + class/role | Yes | Stable end-of-expansion comparison target |
+| Resist/utility set | Per encounter family + class/role | Yes or overlay | Temporary encounter-specific gearing |
+
+Example: a roster starts at `Classic / Pre-Raid`, the user marks Plane of Fear cleared, and the tool generates `Best Available: Pre-Raid + Fear`. After Plane of Hate is cleared, it generates `Best Available: Pre-Raid + Fear + Hate` and previews only the changed slots. Advancing or removing a cleared raid recomputes the source pool; it does not require copying and maintaining another unrelated full profile.
+
+#### Bracket and expansion matrix
+
+| Level cap/bracket | Catalog branch | Required baseline | Standard outputs |
+|---:|---|---|---|
+| 10 | Level 10 | Class/role baseline | Standard, budget, quest-only, and optional era-authentic variants |
+| 20 | Level 20 | Class/role baseline | Standard, budget, quest-only, and optional era-authentic variants |
+| 30 | Level 30 | Class/role baseline | Standard, budget, quest-only, and optional era-authentic variants |
+| 40 | Level 40 | Class/role baseline | Standard, budget, quest-only, and optional era-authentic variants |
+| 50 | Classic | Classic pre-raid BiS | Post-checkpoint sets for entry targets, Fear, Hate, Sky, and Classic-final BiS |
+| 60 | Kunark | Kunark pre-raid BiS | Post-checkpoint sets for Chardok/early targets, outdoor dragons, Trakanon, Veeshan's Peak, and Kunark-final BiS |
+| 60 | Velious | Velious pre-raid BiS | Post-checkpoint sets for entry targets, faction armor paths, major kings/gods, Temple of Veeshan, Sleeper's Tomb, and Velious-final BiS |
+| 60 | Luclin | Luclin pre-raid BiS | Post-checkpoint sets for entry raid targets, Seru, Ssraeshza Temple tiers, Vex Thal, and Luclin-final BiS |
+| 65 | Planes of Power | PoP pre-raid BiS | Post-checkpoint sets for lower planes, upper planes, elemental planes, Plane of Time, and PoP-final BiS |
+| 65 | Legacy of Ykesha | LoY pre-raid supplement | Hate's Fury post-raid and LoY-final supplemental sets |
+| 65 | Lost Dungeons of Norrath | LDoN pre-raid/adventure-point baseline | Per-theme or per-raid deltas, cumulative post-raid sets, and LDoN-final BiS |
+| 65 | Gates of Discord | GoD pre-raid BiS | Post-checkpoint sets for Kod'Taz/Ikkinz, Uqua, Inktu'Ta/Qvic, Txevu, Tacvi, and GoD-final BiS |
+| 70 | Omens of War | OoW pre-raid BiS | Post-checkpoint sets for open-world targets, MPG raid trials, Anguish lower bosses, Overlord Mata Muram, and OoW-final BiS |
+| 70 | Dragons of Norrath | DoN pre-raid BiS | Post-checkpoint sets for DoN progression tiers 2–5, optional raids, Vishimtar, and DoN-final BiS |
+
+The same level cap appears more than once because expansions add new gear without always raising the cap. LoY and LDoN remain level 65 supplements, Gates of Discord remains level 65 endgame, and level 70 begins with Omens of War. Never collapse all level-60 or level-65 gear into one branch.
+
+#### Post-50 raid coverage checklist
+
+> **Scope gate:** This checklist is the Phase 7+ catalog backlog, not a prerequisite for the first usable release. The vertical slice needs only one leveling milestone, one Classic pre-raid source pool, and one completed Classic raid checkpoint for every class represented in the pilot roster. Do not delay safe whole-group Apply while researching Kunark through Dragons of Norrath.
+
+The entries below are the minimum research/source inventory. They are not a guaranteed linear kill order. The target PEQ database, enabled expansion, content flags, zone versions, and administrator policy decide what actually exists.
+
+##### Classic — level 50
+
+- **Pre-raid BiS** — no raid-tagged source.
+- **Entry and legacy raid targets** — Phinigel Autropos, Master Yael, Lord Nagafen, and Lady Vox.
+- **Plane of Fear (`fearplane`)** — trash/class armor, Fright, Dread, Terror, Dracoliche, and Cazic Thule must be distinct source records.
+- **Plane of Hate** — trash/class armor, Maestro of Rancor, and Innoruuk; retain version/revamp metadata.
+- **Plane of Sky (`airplane`)** — island bosses through the Eye of Veeshan, with island/source identity retained.
+- **Classic-final BiS** — cumulative best available from every enabled Classic source.
+
+Fear, Hate, and Sky are partly parallel. Provide standard named checkpoints, but also let the user mark any combination cleared.
+
+##### The Ruins of Kunark — level 60
+
+- **Pre-raid BiS** — group, quest, crafted, and non-raid Kunark sources.
+- **Chardok Royals** — Prince Selrach Di'zok, Overking Bathezid, and Queen Velazul Di'zok.
+- **Venril Sathir** — separate source/checkpoint because of important class and epic-era items.
+- **Outdoor dragons** — Faydedar, Severilous, Talendor, and Gorenaire as independent sources under one standard checkpoint.
+- **Trakanon** — separate checkpoint/source.
+- **Veeshan's Peak** — Druushk, Hoshkar, Nexona, Xygoz, Silverwing, and Phara Dar as source records; expose a cumulative VP checkpoint.
+- **Kunark-final BiS** — all enabled Kunark and permitted carry-forward sources.
+
+Epic quest raid targets should be tagged separately from normal raid gearing so an epic-only encounter does not automatically unlock unrelated raid loot.
+
+##### The Scars of Velious — level 60
+
+- **Pre-raid BiS** — groupable Velious loot and non-raid quest gear.
+- **Entry/open-world targets** — Lodizal, Velketor the Sorcerer, Wuoshi, Kelorek'Dar, Klandicar, Zlandicar, and Sontalak as individual sources.
+- **Faction armor paths** — Thurgadin, Kael, and Skyshrine quest armor must be separate, faction-aware alternatives rather than one blended set.
+- **Halls of Testing and Temple of Veeshan armor paths** — retain wing and quest-source identity.
+- **Major rulers/events** — Dain Frostreaver IV, King Tormax, Lord Yelinak, and the Coldain Ring War as separate sources/checkpoints.
+- **Kael high tier** — Derakor the Vindicator, Statue of Rallos Zek, and Avatar of War.
+- **Temple of Veeshan high tier** — West/East progression where applicable, North Temple of Veeshan dragons, and Vulak`Aerr.
+- **Plane of Growth** — Tunare and associated raid sources.
+- **Sleeper's Tomb** — Warders and Kerafyrm/pre-awakening versus post-awakening versions must not be mixed.
+- **Velious-final BiS** — cumulative best available for the selected faction, awakening state, and enabled sources.
+
+Because Velious has mutually hostile faction paths and parallel targets, dynamic cleared-source calculation is especially important.
+
+##### The Shadows of Luclin — level 60
+
+- **Pre-raid BiS** — group, quest, and crafted Luclin sources.
+- **Entry/open-world raid targets** — Grieg Veneficus, Shei Vinitras, the Itraer Vius/Insanity Crawler line, Doomshade/Rumblecrush, Thought Horror Overfiend, Burrower Parasite, and Khati Sha the Twisted where enabled.
+- **Lord Inquisitor Seru** — separate source/checkpoint.
+- **Ssraeshza Temple lower tier** — Rhag cycle, Arch Lich Rhag`Zadune, High Priest of Ssraeshza, Xerkizh the Creator, and Vyzh`dra the Cursed as distinct sources.
+- **Emperor Ssraeshza** — separate checkpoint because it gates Vex Thal progression on standard rulesets.
+- **Vex Thal** — every named raid target remains a source record; provide standard lower-VT and Aten Ha Ra/final checkpoints if the local loot tiers justify the split.
+- **Luclin-final BiS** — cumulative best available through Vex Thal.
+
+##### The Planes of Power — level 65
+
+- **Pre-raid BiS** — level-65 group/quest/tradeskill sources available before raid flags.
+- **Lower-plane/access raids** — Manaetic Behemoth, Grummus, Terris Thule, Aerin'Dar, Saryrn, Rydda'Dar, and the Seventh Hammer as source records.
+- **Storms/Thunder checkpoint** — Bastion of Thunder tower bosses and Agnarr the Storm Lord.
+- **Tactics/Zek checkpoint** — Tallon Zek, Vallon Zek, and Rallos Zek the Warlord.
+- **Upper-plane gods** — Bertoxxulous and Mithaniel Marr.
+- **Solusek Ro's Tower** — Arlyxir, Jiva, Rizlona, Protector of Dresolik, Xuzl, and Solusek Ro; store minis and final boss separately.
+- **Elemental planes** — Xegony, Coirnav, Rathe Council, and Fennin Ro, plus their zone-specific mini-boss sources where enabled.
+- **Plane of Time (`potimeb`)** — retain phase/event source metadata and a final Quarm checkpoint.
+- **PoP-final BiS** — cumulative best available through Plane of Time.
+
+PoP flag order is not the same as loot strength in every case. Keep access flags, raid completion, and gear-source eligibility as separate facts.
+
+##### The Legacy of Ykesha — level 65 supplement
+
+- **Pre-raid supplement** — LoY group, quest, and tradeskill additions compared with the current PoP set.
+- **Hate's Fury (`hatesfury`)** — store named sources individually and Captain Krasnok as the final checkpoint.
+- **LoY-final supplemental BiS** — recompute against already permitted PoP sources rather than replacing the PoP branch wholesale.
+
+If the target database enables other LoY-era revamps, add them only after confirming their expansion/content flags and loot versions.
+
+##### Lost Dungeons of Norrath — level 65 supplement
+
+Treat each raid adventure as an individual source and provide cumulative checkpoints by theme and by all completed LDoN raids. The reviewed ProjectEQ content currently names these raid expeditions:
+
+- **Deepest Guk** — The Rescue; The Curse Reborn; Ritualist of Hate.
+- **Miragul's Menagerie** — Spider Den; Frozen Nightmare; Folly of Miragul's Ambition.
+- **Mistmoore Catacombs** — Scion Lair of Fury; Struggles within the Progeny.
+- **Rujarkian Hills** — Prison Break; Hidden Vale of Deceit; War March of Imal Ojun.
+- **Takish-Hiz** — Sunken Library; The Palace Grounds; Within the Compact.
+- **LDoN-final BiS** — every locally enabled raid adventure plus permitted earlier sources.
+
+The checked-out quest content exposes fourteen standard named raid requests. Before declaring coverage complete, reconcile this list against the target database's `dynamic_zones`, expedition/task data, loot tables, and content flags; a different PEQ revision may add, omit, rename, or leave an expedition incomplete.
+
+##### Gates of Discord — level 65
+
+- **Pre-raid BiS** — group progression, quest rewards, and non-raid GoD sources.
+- **Ferubi and Yxtta raid targets** — keep Weapon Master/Smith Rondo, Zun`Muram Votal, Pixtt Suir Mindrider, and the Yxtta primals as optional or entry source records where enabled.
+- **Kod'Taz and Ikkinz checkpoint** — Pixtt Grand Summoner plus Ikkinz Raid #1 Chambers of Righteousness, #2 Chambers of Glorification, and #3 Chambers of Transcendence.
+- **Uqua** — Uqua, the Ocean God Chantry as a separate progression checkpoint.
+- **Ikkinz Raid #4** — Chambers of Destruction as a separate source/checkpoint.
+- **Inktu'Ta** — Kelekdrix, Stonemites, Golems, Cursecallers, and Noqufiel retain event-level source identity.
+- **Qvic** — Cynosure Kvanjji, Iqthinxa Karnkvi, and enabled armor/raid bosses as individual sources.
+- **Txevu** — named progression bosses and Zun`Muram Tkarish Zyk as separate sources.
+- **Tacvi** — Pixtt Xxeric Kex, Pixtt Kretv Krakxt, Pixtt Riel Tavas, Zun`Muram Kvxe Pirik, Zun`Muram Shaldn Boc, Zun`Muram Mordl Delt, Zun`Muram Yihst Vor, and Tunat`Muram Cuu Vauax.
+- **GoD-final BiS** — cumulative best available through Tunat`Muram.
+
+Group trials used only for access should be tracked as flags, not mislabeled as raid-loot checkpoints.
+
+##### Omens of War — level 70
+
+- **Pre-raid BiS** — level-70 group, quest, signet, and non-raid sources.
+- **Open-world/entry raid targets** — enabled Ruined City of Dranik, Wall of Slaughter, and Riftseekers' Sanctum targets remain individual optional sources.
+- **Muramite Proving Grounds raid trials** — Trial of Hatred, Specialization, Endurance, Foresight, Adaptation, and Corruption. Do not confuse them with the six-player Mastery trials.
+- **Anguish lower checkpoint** — Keldovan the Harrier, Rescuing Jelvan, Ture, Warden Hanvar, and Arch Magus Vangl as individual event sources.
+- **Anguish final** — Overlord Mata Muram as the final standard OoW checkpoint.
+- **OoW-final BiS** — cumulative best available through Overlord Mata Muram.
+
+Epic 1.5/2.0 raids should be represented as an optional `Epic progression` source family, not silently folded into every normal post-Anguish loadout.
+
+##### Dragons of Norrath — level 70
+
+DoN has parallel Norrath's Keepers and Dark Reign progression. Store faction path and faction threshold, but merge equivalent raid loot only after local validation.
+
+- **Pre-raid BiS** — group missions, faction rewards, and permitted OoW carry-forward gear.
+- **Optional early raids** — Fanning the Flames.
+- **Tier 2** — Calling Emoush.
+- **Optional Tier 3 raids** — Reflections of Silver and Kessdona's Perch.
+- **Tier 3 progression** — Trial of Perseverance and Volkara's Bite.
+- **Tier 4 progression** — Guardian of the Sands and Goblin Dojo, followed by An End to the Storms/Yar`Lir.
+- **Tier 5 progression** — The Curse of Ju`rek, followed by In the Shadows/Vishimtar the Fallen.
+- **DoN-final BiS** — cumulative best available through Vishimtar with the selected faction path.
+
+Every raid above should have its own completion/source record even when several raids share one standard post-tier bundle. Do not use repository folder existence alone as proof that an encounter is enabled or that its loot matches a public guide.
+
+### Research procedure for each loadout
+
+1. **Define scope**
+   - Server/database revision.
+   - Expansion and content flags.
+   - Level cap and bracket.
+   - Class, role, and optimization goal.
+   - Pre-raid definition: solo/group/tradeskill/quest sources only, with an explicit group-size ceiling.
+   - Raid definition and revamp/version state.
+
+2. **Gather candidates from public references**
+   - Record item name, claimed slot, class/role, source encounter, tier, URL, access date, and confidence.
+   - Prefer stable/permanent page revisions where available.
+   - Record multiple alternatives when guides disagree.
+
+3. **Resolve names to the local `items` table**
+   - Exact match first, then normalized match.
+   - Never auto-pick when multiple local item IDs share a name.
+   - Store the chosen local item ID and database fingerprint.
+
+4. **Validate local item properties**
+   - `classes`, `races`, `slots`, `reqlevel`, `reclevel`, item class/type, lore group, damage/delay, AC, HP/mana/endurance, haste, effects, augment data, and other relevant stats.
+   - Reject items absent from the local database.
+
+5. **Validate availability**
+   - For drops, join NPCs and loot tables to confirm source, chance, expansion bounds, and content flags.
+   - For quest rewards, cross-reference ProjectEQ scripts and the local items table.
+   - For crafted items, verify recipe and component availability when the database exposes it.
+   - Distinguish group loot, raid loot, quest reward, tradeskill, vendor, and GM/custom items.
+
+6. **Score by role, then review manually**
+   - Tank scoring should emphasize survivability, AC/HP/STA, aggro tools, and required resists.
+   - Melee scoring should include weapon ratio, haste interactions, attack, accuracy, proc usability, and survivability.
+   - Healer/caster scoring should include mana, relevant stats, focus/worn effects, survivability, and encounter resists.
+   - Bard and pet classes need class-specific heuristics.
+   - A score proposes candidates; it does not establish objective BiS.
+
+7. **Validate the complete set**
+   - Duplicate-slot behavior, lore conflicts, dual-wield/two-hand conflicts, stat caps, redundant haste/focus effects, required resistance thresholds, and source/tier legality.
+
+8. **Peer review and publish**
+   - Require a second reviewer for any catalog entry marked `Verified`.
+   - Version the bundle; never mutate a published revision invisibly.
+   - Keep `Draft`, `Candidate`, `Verified`, `Deprecated`, and `Rejected` states.
+
+### Initial public references identified
+
+- https://wiki.project1999.com/Players:Pre_Planar_Gear
+- https://wiki.project1999.com/Players:Planar_Gear
+- https://wiki.project1999.com/Players:Kunark_Gear
+- https://wiki.project1999.com/Players:Velious_Pre-Raid_Gear
+- https://wiki.project1999.com/Players:Velious_Raiding_Gear
+- https://wiki.project1999.com/Velious_Class_Armor_Comparisons
+- https://wiki.project1999.com/Plane_of_Fear
+- https://everquest.allakhazam.com/wiki/eq:raid_progression_guide
+- https://everquest.allakhazam.com/dyn/items/
+- https://everquest.allakhazam.com/db/adv_search.html
+- https://www.eqprogression.com/
+- https://www.raidloot.com/items
+- https://www.eqitems.com/
+- https://www.eqtraders.com/
+
+Before implementing an importer for any source, review its current terms and prefer an official API or user-supplied export. The application should work fully from locally curated catalogs when internet access is unavailable.
+
+---
+
+## Safe apply engine
+
+### Apply policies
+
+Offer explicit policies per operation:
+
+1. **Quick progression apply — primary default**
+   - Apply the resolved full milestone loadout to every selected bot automatically.
+   - Use the deterministic `SetIfUpgrade` progression comparison above for normal curated slots; do not introduce runtime stat scoring into the MVP.
+   - Preserve unsupported or unspecified slots and clear a slot only when the loadout explicitly requires it, such as resolving a two-handed weapon conflict.
+   - Present later-tier preserves and unmanaged replacements in one summary rather than prompting once per bot.
+
+2. **Replace complete loadout — advanced exact reset**
+   - Every one of the 23 slots must be explicitly Set or Clear.
+   - Highest risk; requires additional confirmation.
+
+3. **Merge specified slots**
+   - Change only Set/Clear directives; preserve all other rows.
+
+4. **Fill empty slots only**
+   - Never overwrite an occupied slot.
+
+5. **Upgrade only**
+   - Overwrite only when the configured scoring policy rates the new item higher.
+   - Always show comparisons; allow per-slot override.
+
+6. **Preserve instance features**
+   - Preserve augments, color, ornaments, custom data, and charges only when the parent item remains compatible.
+   - Never copy an old augment set blindly onto a different parent item.
+
+### Preflight pipeline
+
+For each operation:
+
+1. Refresh selected bot rows and inventory under a consistent read.
+2. Resolve cohort/roster membership and bundle mappings.
+3. Resolve all required item metadata in batched queries.
+4. Build an immutable apply plan.
+5. Validate class, race, level, slot, lore, hand conflicts, charges, augments, rules, expansion, and source policy.
+6. Detect duplicate `(bot_id, slot_id)` rows and schema anomalies.
+7. Calculate before/after hashes.
+8. Require bots to be camped according to the configured safety policy.
+9. Show counts: bots changed, unchanged, blocked, warned; slots set, cleared, preserved; metadata lost or retained.
+10. Obtain confirmation tied to the plan hash so a changed plan cannot be applied accidentally.
+
+### Transaction strategy
+
+Use **one transaction per bot** by default:
+
+- A failure on one bot rolls back that bot completely.
+- Successful bots remain committed and are reported clearly.
+- A restore snapshot covers every selected bot.
+
+Offer an all-or-nothing transaction only for small batches after testing database lock behavior. Long transactions across dozens of bots can increase contention and should not be the default.
+
+Inside each bot transaction:
+
+1. Lock or re-read relevant rows and compare the preflight hash.
+2. Abort that bot if inventory changed since preview unless the user explicitly replans.
+3. Insert the immutable before-state into the application snapshot store.
+4. Delete only slots directed to change, using `(bot_id, slot_id)`, not the auto-increment inventory key.
+5. Insert full modern instance rows using parameters.
+6. Verify row count, uniqueness, and values.
+7. Commit.
+
+Do not use a single blanket `DELETE WHERE bot_id = ?` for merge, fill, or upgrade policies.
+
+Partial-failure behavior:
+
+- Because each bot has its own transaction, successful bots remain committed while the failed bot rolls back completely.
+- Show per-bot `Succeeded`, `Failed`, `Blocked`, and `Not attempted` outcomes; never report a partial batch as an unqualified success.
+- Restore uses the operation's before-snapshots for the entire selected roster; restoring an unchanged bot is a verified no-op.
+- Retry first refreshes and re-previews failed/blocked bots. It must not blindly duplicate or reapply already successful work.
+
+### Idempotency and recovery
+
+- Give every apply operation a GUID/idempotency key.
+- Retrying a completed operation must not duplicate rows.
+- On startup, detect interrupted operations and offer verification/recovery.
+- Keep snapshot retention configurable by operation count and age.
+- Test restore on a disposable database before calling it production-ready.
+
+### Database permissions
+
+Use a dedicated database user with the minimum required permissions:
+
+- Read: accounts, characters, bots, items, rules, content/loot tables, inventories.
+- Write: `bot_inventories` and optionally dedicated application metadata/audit tables.
+- No schema-alter, account-write, character-inventory-write, or drop privileges in normal mode.
+
+Remove player-character equipment editing from the initial GUI scope. It is materially riskier and not required for mass bot gearing.
+
+---
+
+## Multi-phase implementation plan
+
+### Goal-alignment gate
+
+The phases below reduce technical risk, but the project must be delivered as an end-to-end vertical slice. A polished scanner, profile editor, or research database by itself does not satisfy the main goal. The first usable release must scan a saved group, resolve a milestone automatically, preview it once, safely apply it to the whole group, and restore it if needed.
+
+Every phase review should answer: **Does this reduce the time or risk between selecting a roster milestone and having every bot ready to play?** Features that do not support that path should remain secondary.
+
+| Priority | Deliverable | Release impact |
+|---|---|---|
+| P0 | One saved roster, one leveling milestone, one pre-raid/post-raid checkpoint, safe whole-roster Apply and Restore | First usable release |
+| P1 | All requested level milestones and all 16 canonical class loadouts | Leveling-complete release |
+| P2 | Remaining Classic-to-DoN checkpoint/source catalog | Raid-progression coverage releases |
+| P3 | Multiple role variants, owned/farmed scarcity, automatic kill detection, and advanced encounter overlays | Optional enhancements |
+
+## Phase 0 — Safety baseline and acceptance fixtures
+
+**Goal:** Freeze and characterize 1.0.2 before changing behavior.
+
+### Work
+
+- Archive the exact 1.0.2 source reference and document supported EQEmu schema versions.
+- Create a sanitized test database fixture with representative bots, all 23 slots, augments, charges, colors, attunement, custom data, ornaments, lore conflicts, invalid IDs, and duplicate slots.
+- Add tests that demonstrate the current destructive behavior without running against production.
+- Define canonical slot IDs 0–22 and class/race bitmask helpers.
+- Decide whether the upgraded product is a fork/new major version; use semantic versioning.
+- Add a read-only startup mode and a prominent environment banner (`Test`/`Production`).
+
+### Exit criteria
+
+- Existing behavior is reproducible in tests.
+- No test ever targets an uncontrolled production database.
+- Slot and schema assumptions are documented and machine-validated.
+
+## Phase 1 — Domain and data-access refactor
+
+**Goal:** Build a safe backend before building batch UI.
+
+### Work
+
+- Split domain models and services from console/UI code.
+- Replace interpolated SQL with parameterized commands.
+- Use short-lived pooled connections and async methods with cancellation tokens.
+- Add schema introspection and compatibility checks for `bot_data`, `bot_inventories`, `items`, rules, and content tables.
+- Correct numeric race/class reads and include bot level, owner, account, and expansion bitmask.
+- Load items and inventories in batches rather than one query per item.
+- Model all modern instance fields.
+- Add structured logging with credential redaction.
+- Move credentials out of the catalog; support environment variables, a protected user secret store, or an OS credential manager.
+
+### Exit criteria
+
+- Data access has unit/integration tests.
+- A schema mismatch blocks writes and provides a clear report.
+- No SQL command is built from untrusted concatenated values.
+
+## Phase 2 — Read-only roster scanner and intuitive desktop UI
+
+**Goal:** Provide the read-only roster foundation required by Quick Equip; this is an internal/preview milestone, not the final user goal.
+
+### Work
+
+- Build the Dashboard and Bots grid.
+- Scan all accounts or a configured account/owner scope.
+- Display current inventory and validity warnings.
+- Add search, filters, sorting, virtualization, multi-select, saved views, refresh, and CSV/report export.
+- Add scan progress, cancellation, elapsed time, and error summaries.
+- Cache scans with visible freshness timestamps; never present stale data as current.
+
+### Exit criteria
+
+- A large bot population remains responsive.
+- Users can find any bot within seconds.
+- Scanner is provably read-only through the database account and tests.
+
+## Phase 3 — Catalog migration and loadout editor
+
+**Goal:** Replace positional XML-only profiles with explicit, versioned loadouts.
+
+### Work
+
+- Import `Data.xml` and `.bot` profiles into the new catalog.
+- Validate exactly 23 legacy positions and resolve all item IDs locally.
+- Flag malformed, empty, missing-item, wrong-class, and suspiciously named profiles.
+- Correct catalog anomalies only through reviewed migration decisions.
+- Build the 23-slot editor, item search, alternatives, compare view, and explicit Set/Clear/Preserve actions.
+- Create the first vertical-slice catalog: at least one leveling milestone, one Classic pre-raid bundle, and one Classic post-raid checkpoint for every class/role represented in the pilot roster.
+- Retain export to the legacy 23-ID format for interoperability, with warnings about lost metadata.
+- Replace or isolate Magelo scraping behind an optional provider with timeout, cancellation, match-count checks, preview, and terms review. Never accept an all-zero scrape silently.
+
+### Exit criteria
+
+- Every migrated profile has a validation report.
+- Empty and missing items cannot be published as Verified without explicit overrides.
+- Legacy round-trip behavior is tested.
+
+## Phase 4 — Cohorts, rosters, and bundle assignment
+
+**Goal:** Make whole-group milestone selection take seconds and require no per-bot profile selection.
+
+### Work
+
+- Add default level cohorts 10/20/30/40/50/60/65/70.
+- Add manual Add/Remove, pin/exclude, drag/drop, and suggested-level-move workflows.
+- Add named raid rosters and subgroup/role metadata.
+- Add class/role-aware loadout bundles.
+- Build assignment resolution and unmatched/ambiguous mapping reports.
+- Add progression tree and compare-current-to-next-tier workflow.
+- Build the Quick Equip landing screen with **Equip for Leveling**, **Equip Pre-Raid Best Available**, and **Equip Post-Raid Best Available** actions.
+- Add required-encounter completion and **Mark Raid Complete** state, with post-raid unlock and next-checkpoint navigation.
+
+### Exit criteria
+
+- The user can select a level cohort or raid roster and resolve one appropriate loadout per bot.
+- The user can prepare the full pilot roster from the Quick Equip screen without opening the loadout editor.
+- Missing class mappings block application rather than silently skipping bots.
+- Membership behavior remains deterministic across rescans.
+
+## Phase 5 — Dry run, snapshots, and safe batch apply
+
+**Goal:** Apply equipment safely at roster scale.
+
+### Work
+
+- Implement merge, complete replace, fill-empty, and upgrade-only policies.
+- Implement Quick Progression Apply as the default one-summary, whole-roster operation.
+- Implement the full preflight validator.
+- Require camped bots under the database-only integration.
+- Create immutable snapshots and audit history.
+- Apply one transaction per bot with optimistic concurrency hashes.
+- Show overall and per-bot/slot progress.
+- Verify committed rows and classify successes, warnings, blocks, and failures.
+- Implement previewed restore operations.
+
+### Exit criteria
+
+- Injected failures at every slot leave each bot either fully old or fully new, never half-written.
+- Restore reproduces every stored instance field.
+- A stale preview cannot be committed without replanning.
+- No unapproved slot is changed.
+- The pilot leveling, pre-raid, and post-raid workflows complete end to end within the goal-level action and performance targets.
+- Database-only mode uses the explicit camp-and-apply final action; authoritative server integration removes this manual wording only after its live-state check is tested.
+
+## Phase 6 — Level-bracket catalog research
+
+**Goal:** Publish validated baseline bundles for levels 10–70.
+
+### Work
+
+- Research all 16 classes at 10, 20, 30, 40, 50, 60, 65, and 70.
+- Define role-specific scoring and alternatives.
+- Separate era-authentic bundles from Defiant or custom/high-power bundles.
+- Validate every item against the target ProjectEQ database and enabled expansion.
+- Record evidence and review status.
+- Pilot with a small representative team before broad release.
+
+### Exit criteria
+
+- Every supported class has a reviewed mapping or is explicitly marked unsupported.
+- No Verified bundle contains an unavailable, illegal, or unresolved item.
+- Defiant and era-progression catalogs cannot be confused in the UI.
+- Every level milestone can be applied from Quick Equip without manually selecting class profiles.
+
+## Phase 7 — Pre-raid and post-checkpoint progression catalog
+
+**Goal:** Let the user prepare for a raid, confirm its completion, claim the cumulative post-raid best-available set, and immediately move to the next checkpoint.
+
+### Work
+
+- Establish canonical expansion/raid taxonomy and aliases.
+- Build pre-raid bundles with explicit source constraints.
+- Build full bundles at meaningful checkpoints and item-source deltas per individual raid/boss, beginning with Classic pre-raid → Plane of Fear → Plane of Hate → Plane of Sky.
+- Add encounter-specific resist/utility variants.
+- Expand through Kunark, Velious, Luclin, Planes of Power, Gates of Discord, Omens of War, and Dragons of Norrath only as target-server content is validated.
+- Add “advance roster” and tier-difference reports.
+
+### Exit criteria
+
+- Selecting **Equip Pre-Raid Best Available** for Plane of Fear resolves class-correct loadouts for the roster and clearly names `fearplane`.
+- Marking all required Plane of Fear encounters complete unlocks **Best Available Through Plane of Fear** and applies it with one roster-level confirmation.
+- The user can move a roster to another raid tier without changing cohort membership.
+- Every published tier has source evidence and target-database validation.
+
+## Phase 8 — Optional EQEmu server integration
+
+**Goal:** Eliminate uncertainty around online bots and enable live-safe workflows.
+
+### Work
+
+- Design an authenticated, least-privilege server-side command/API or queued job protocol.
+- Query authoritative spawned state.
+- Camp/reload or recalculate a bot only through supported server operations.
+- Emit equip/unequip events where appropriate.
+- Preserve server ownership and validation semantics.
+- Keep direct database mode available for offline administration, but label its limitations.
+
+### Exit criteria
+
+- Live apply cannot race normal in-game inventory operations.
+- Bot equipment and bonuses update consistently without requiring manual guesswork.
+- Authentication and authorization receive a separate security review.
+
+## Phase 9 — Hardening and release
+
+**Goal:** Make the tool maintainable and safe for non-developers.
+
+### Work
+
+- Performance tests with hundreds of bots and thousands of catalog items.
+- Fault tests: network loss, MySQL restart, deadlocks, timeout, canceled scan, process crash, disk full, stale schema, and malformed catalog.
+- Accessibility: keyboard navigation, scaling, high contrast, clear focus, and screen-reader labels.
+- Signed builds, release notes, migration backups, and rollback instructions.
+- Telemetry off by default; never collect character names, credentials, or DB contents without explicit opt-in.
+- Create an operator guide and disaster-recovery drill.
+
+### Exit criteria
+
+- Release candidate passes destructive integration tests on disposable clones.
+- Upgrade and downgrade procedures are tested.
+- Known limitations are visible in the product, not buried in documentation.
+
+---
+
+## Testing strategy
+
+### Unit tests
+
+- Class/race bitmask checks.
+- Slot bitmask mapping for all 23 slots.
+- Level and expansion eligibility.
+- Lore and lore-group conflicts.
+- One-hand/two-hand/dual-wield resolution.
+- Explicit Set/Clear/Preserve semantics.
+- Cohort boundaries and pinned exclusions.
+- Bundle resolution by class and role.
+- Scoring determinism and tie handling.
+- Legacy profile parsing and malformed inputs.
+
+### Database integration tests
+
+- Read all bots across account/owner scopes.
+- Full modern inventory row round trip.
+- Merge vs. replace behavior.
+- Snapshot and restore of augments, charges, color, attunement, custom data, and ornaments.
+- Duplicate slot detection.
+- Optimistic-concurrency rejection after an external change.
+- Rollback on every insert position.
+- Permission-denied and schema-drift behavior.
+
+### UI tests
+
+- Quick Equip is the default landing screen and preserves the last selected roster.
+- Leveling, pre-raid, and post-raid actions resolve class/role mappings without per-bot prompts.
+- Post-raid Apply remains locked until required encounters are complete or an audited override is entered.
+- Filtering and select-all-filtered behavior.
+- Add/remove/pin cohort membership.
+- Roster cloning and progression movement.
+- Unmatched class warnings.
+- Dry-run to approval to apply flow.
+- Cancellation before write and restore after write.
+- Progress accuracy and responsive rendering.
+
+### Acceptance scenarios
+
+1. Scan an owner's bots once, save a 5-bot leveling group, and reopen it directly from Quick Equip.
+2. Select the saved group, choose `Level 20`, preview once, and apply valid class/role gear to all five bots with no per-bot interaction.
+3. Select the raid roster, select Plane of Fear, choose **Equip Pre-Raid Best Available**, inspect the automatically displayed preview, and select **Apply to Entire Group**. Preview display itself requires no extra action.
+4. Verify that **Equip Post-Raid Best Available** is unavailable while a required Plane of Fear encounter remains incomplete.
+5. Mark the required Plane of Fear encounters complete, apply **Best Available Through Plane of Fear**, and show only slots that differ from the pre-raid state.
+6. Advance the unchanged roster to the next configured raid and resolve its pre-raid comparison without rebuilding the roster.
+7. Block Apply when one bot lacks a valid class/role mapping; never silently leave that bot behind.
+8. Preserve a catalog-recognized later-milestone item; count unmanaged external items prominently and apply the one operation-level preserve/replace policy without per-slot prompts.
+9. Detect a two-handed/secondary conflict and reject wrong-class or above-level items before writing.
+10. Simulate a database failure halfway through one bot and prove that bot is unchanged while other bot outcomes are reported accurately.
+11. Restore an applied roster and recover every stored instance field.
+12. Rescan after a bot levels and show a suggested cohort move without changing saved raid-roster membership.
+13. Distinguish Plane of Fear from Plane of Fire everywhere.
+14. Meet the benchmark targets for a 5-bot local group and record measured performance for a raid-sized roster.
+15. In database-only mode, require the single **I have camped every selected bot — Apply to Entire Group** action; if the user confirms incorrectly, report that equipment may remain stale until respawn and never silently skip the bot.
+
+---
+
+## Decisions that should remain configurable
+
+- Exact cohort boundaries versus exact-level cohorts.
+- Whether manual memberships are pinned or advisory.
+- Whether later-tier/better gear is preserved.
+- Whether empty profile slots mean Clear or Preserve during legacy migration.
+- Role weights and “upgrade” scoring.
+- Pre-raid source constraints and allowed group size.
+- Raid taxonomy and progression order for the specific server.
+- Expansion gating source: global rule, bot bitmask, admin-selected era, or all three.
+- Whether augments and ornaments are included in curated loadouts.
+- Batch size, lock timeout, retry policy, and snapshot retention.
+
+Every nontrivial default should be shown in the dry-run summary.
+
+---
+
+## Recommended first usable release
+
+Do **not** begin with broad internet scraping or attempt every expansion before proving the core workflow. The first usable release is a safe one-click vertical slice:
+
+1. Read and scan all bots for one configured owner/account scope.
+2. Create and reopen one saved 4–5 bot group/raid roster.
+3. Show Quick Equip as the default screen.
+4. Include a small validated pilot catalog: one leveling milestone, Classic pre-raid, and one completed-raid checkpoint such as Plane of Fear for every class/role present in the pilot roster.
+5. Resolve the correct loadout automatically for each bot.
+6. Preview one whole-roster plan, create full snapshots, apply one transaction per bot, verify, and restore.
+7. Support the complete sequence: **Equip for Leveling → Equip Pre-Raid Best Available → Mark Raid Complete → Equip Post-Raid Best Available → Advance to Next Raid**.
+
+A read-only scanner is a necessary development milestone, but it is not the first goal-complete release. Once the vertical slice is reliable, expand the catalog across all classes, level brackets, and raid checkpoints without changing the primary workflow.
+
+---
+
+## Final recommendation
+
+The requested upgrade is feasible, but it should be treated as a new major application rather than a small menu enhancement. Its defining experience is not catalog administration: it is selecting a saved roster and milestone, reviewing one plan, and equipping every bot safely. The difficult implementation work remains preserving instance data, reproducing EQEmu's equip rules, preventing spawned-bot races, defining unambiguous progression checkpoints, and curating defensible gear catalogs without exposing that complexity in the normal workflow.
+
+A robust implementation separates three concerns:
+
+1. **Roster management:** scan, search, cohorts, rosters, and roles.
+2. **Catalog management:** versioned class/role loadouts with evidence and target-database validation.
+3. **Safe execution:** immutable dry runs, snapshots, parameterized transactions, verification, and restore.
+
+Keeping those layers independent will make the application safer, easier to test, and adaptable as EQEmu and ProjectEQ change.
+
+The product is successful when bot equipment becomes a short transition between raids rather than a separate game-management task.
