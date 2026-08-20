@@ -1,0 +1,815 @@
+Copilot
+Markdown
+1
+# Ultima Underworld Unity Voice Pack Project
+2
+## Project Handoff / Planning Document
+3
+ 
+4
+Author: Birinder Chahal
+5
+Date: 2026-08-20
+6
+ 
+7
+---
+8
+ 
+9
+# Project Goal
+10
+ 
+11
+Add support for pre-generated voice acting to Ultima Underworld Unity (UnderworldExporter).
+12
+ 
+13
+This project will:
+14
+ 
+15
+- Play pre-generated audio when NPC dialog appears.
+16
+- Support multiple voices.
+17
+- Allow pause/resume/stop controls.
+18
+- Handle rapid dialog advancement gracefully.
+19
+- Allow community distribution as a voice pack.
+20
+- Generate audio offline using local AI TTS (Qwen3-TTS).
+21
+- Avoid runtime TTS dependencies.
+22
+ 
+23
+The ultimate goal is a distributable voice pack for Ultima Underworld I and eventually Ultima Underworld II.
+24
+ 
+25
+Repository:
+26
+ 
+27
+https://github.com/hankmorgan/UnderworldExporter
+28
+ 
+29
+---
+30
+ 
+31
+# Guiding Principles
+32
+ 
+33
+## Text Remains Primary
+34
+ 
+35
+Voice should never block gameplay.
+36
+ 
+37
+Player may:
+38
+ 
+39
+- Skip dialog
+40
+- Advance quickly
+41
+- Disable voice entirely
+42
+ 
+43
+Voice is enhancement only.
+44
+ 
+45
+---
+46
+ 
+47
+## No Runtime TTS
+48
+ 
+49
+NOT doing:
+50
+ 
+51
+Dialog -> Generate Speech -> Play
+52
+ 
+53
+Doing:
+54
+ 
+55
+Dialog -> Lookup Audio File -> Play
+56
+ 
+57
+Benefits:
+58
+ 
+59
+- Faster
+60
+- Smaller codebase
+61
+- Easier distribution
+62
+- No AI runtime requirements
+63
+- Works offline
+64
+ 
+65
+---
+66
+ 
+67
+# Architecture
+68
+ 
+69
+```text
+70
+Conversation Begins
+71
+|
+72
+V
+73
+Dialog Node Displayed
+74
+|
+75
+V
+76
+VoiceManager
+77
+|
+78
++--> Lookup DialogID
+79
+|
+80
++--> Find Audio File
+81
+|
+82
++--> Play Audio
+83
+|
+84
++--> Cleanup On Exit
+Show more lines
+Folder Structure
+Plain Text
+1
+VoicePack/
+2
+|
+3
++- manifest.json
+4
+|
+5
++- audio/
+6
+|
+7
++- human_male/
+8
+|
+9
++- human_female/
+10
+|
+11
++- dwarf_male/
+12
+|
+13
++- dwarf_female/
+14
+|
+15
++- goblin/
+16
+|
+17
++- ghost/
+Show more lines
+
+Example:
+
+Plain Text
+1
+audio/human_male/1001.ogg
+2
+audio/human_male/1002.ogg
+3
+ 
+4
+audio/goblin/2401.ogg
+5
+audio/goblin/2402.ogg
+Show more lines
+Manifest Format
+
+Example:
+
+JSON
+1
+{
+2
+"1001": "audio/human_male/1001.ogg",
+3
+"1002": "audio/human_male/1002.ogg",
+4
+"2401": "audio/goblin/2401.ogg"
+5
+}
+Show more lines
+
+Benefits:
+
+Allows moving files later
+Easy voice pack swapping
+Supports multiple voice packs
+VoiceManager Requirements
+Core Functions
+Play
+C#
+1
+Play(DialogID)
+2
+``
+Show more lines
+
+Load audio and play.
+
+Pause
+C#
+1
+Pause()
+Show more lines
+
+Pause current playback.
+
+Resume
+C#
+1
+Resume()
+Show more lines
+
+Continue playback.
+
+Stop
+C#
+1
+Stop()
+Show more lines
+
+Stop current voice immediately.
+
+Toggle
+C#
+1
+Enable / Disable Voices
+Show more lines
+
+Global setting.
+
+UI Requirements
+Minimum
+
+Hotkeys:
+
+Plain Text
+1
+F8 = Toggle Voice
+2
+ 
+3
+F9 = Stop Audio
+4
+ 
+5
+F10 = Pause/Resume
+Show more lines
+
+Later:
+
+Optional UI buttons.
+
+Dialog Advancement Behavior
+
+Chosen behavior:
+
+Interrupt Mode
+
+When player advances:
+
+Plain Text
+1
+Current Voice
+2
+|
+3
+X Stop
+4
+|
+5
++-> Play New Line
+Show more lines
+
+Benefits:
+
+Modern RPG behavior
+Matches player expectations
+Keeps audio synced to text
+Queue Mode (Optional Future)
+
+Potential config:
+
+JSON
+1
+{
+2
+"QueueAudio": true
+3
+}
+4
+``
+Show more lines
+
+Not required for MVP.
+
+Missing File Handling
+
+Behavior:
+
+Plain Text
+1
+Audio Exists?
+2
+ 
+Show more lines
+
+YES:
+
+Plain Text
+1
+Play Audio
+Show more lines
+
+NO:
+
+Plain Text
+1
+Show Text Only
+Show more lines
+
+Never block dialogue.
+
+Never crash.
+
+Conversation Exit Handling
+
+On conversation end:
+
+C#
+1
+Stop Audio
+2
+Clear Queue
+3
+Reset State
+Show more lines
+
+Required to avoid orphan playback.
+
+Development Phases
+Phase 1
+MVP
+
+Goal:
+
+One NPC fully voiced.
+
+Requirements:
+
+Find conversation hook
+Detect dialog node
+Play audio
+Pause
+Resume
+Stop
+Mute
+Conversation cleanup
+
+Deliverable:
+
+Plain Text
+1
+First NPC with working voice playback.
+Show more lines
+
+Estimated Effort:
+
+Plain Text
+1
+9 - 20 hours
+Show more lines
+
+Success Criteria:
+
+Talk to NPC
+Voice plays
+Skip works
+No crashes
+Phase 2
+Second Character / Multi-Voice
+
+Goal:
+
+Different NPCs use different voices.
+
+Requirements:
+
+Voice assignment system
+Voice lookup table
+Manifest support
+
+Example:
+
+JSON
+1
+{
+2
+"Garamon": "HumanMale01",
+3
+"Tyball": "WizardMale01"
+4
+}
+5
+``
+Show more lines
+
+Estimated Effort:
+
+Plain Text
+1
+4 - 9 hours
+Show more lines
+
+Deliverable:
+
+Plain Text
+1
+Two NPCs
+2
+Two Different Voices
+Show more lines
+Phase 3A
+Qwen3-TTS Setup
+
+Goal:
+
+Produce reusable voices locally.
+
+Requirements:
+
+Install Qwen3-TTS
+Test voice prompts
+Consistent output settings
+Audio normalization
+
+Deliverable:
+
+Plain Text
+1
+Human Male Voice
+2
+Human Female Voice
+Show more lines
+
+Estimated Effort:
+
+Plain Text
+1
+6 - 23 hours
+Show more lines
+
+Risk:
+
+Voice quality tuning.
+
+Phase 3B
+Race/Gender Framework
+
+Goal:
+
+Base voice assignments.
+
+Initial Set:
+
+Plain Text
+1
+Human Male
+2
+ 
+3
+Human Female
+4
+ 
+5
+Dwarf Male
+6
+ 
+7
+Dwarf Female
+8
+ 
+9
+Goblin Male
+10
+ 
+11
+Goblin Female
+12
+ 
+13
+Ghost
+14
+ 
+15
+Mage
+16
+``
+Show more lines
+
+Requirements:
+
+NPC classification
+Voice assignment rules
+Documentation
+
+Estimated Effort:
+
+Plain Text
+1
+11 - 33 hours
+Show more lines
+Phase 4
+Mass Audio Generation
+
+Goal:
+
+Generate complete voice pack.
+
+Strategy:
+
+Batch generation.
+
+Example:
+
+Plain Text
+1
+Batch 1
+2
+200-500 lines
+3
+ 
+4
+Review
+5
+ 
+6
+Batch 2
+7
+200-500 lines
+8
+ 
+9
+Review
+10
+``
+Show more lines
+
+Avoid generating everything at once.
+
+Hardware Plan
+
+Primary Generation Machine:
+
+Plain Text
+1
+AMD Radeon 7900 XTX
+Show more lines
+
+Generation Method:
+
+Plain Text
+1
+Local Inference
+2
+Qwen3-TTS
+3
+ 
+Show more lines
+
+Target Batch Duration:
+
+Plain Text
+1
+~2 hours per batch
+Show more lines
+
+Review output after every batch.
+
+Audio Standards
+
+Format:
+
+Plain Text
+1
+OGG
+Show more lines
+
+Sample Rate:
+
+Plain Text
+1
+22050 Hz or 44100 Hz
+Show more lines
+
+Mono Preferred.
+
+Processing Pipeline
+Plain Text
+1
+Extract Dialog
+2
+|
+3
+V
+4
+Assign Voice
+5
+|
+6
+V
+7
+Generate Audio
+8
+|
+9
+V
+10
+Normalize Volume
+11
+|
+12
+V
+13
+Export OGG
+14
+|
+15
+V
+16
+Update Manifest
+17
+|
+18
+V
+19
+Package Voice Pack
+Show more lines
+Future Features
+Multiple Voice Packs
+
+Example:
+
+Plain Text
+1
+Classic Voice Pack
+2
+ 
+3
+Fantasy Voice Pack
+4
+ 
+5
+AI Remaster Voice Pack
+Show more lines
+
+Switchable in config.
+
+Subtitle Highlight Sync
+
+Future:
+
+Highlight text while audio plays.
+
+Lip Sync
+
+Probably not worth pursuing initially.
+
+Risks
+Moderate Risk
+
+Finding dialog hooks.
+
+Mitigation:
+
+Search repository for:
+
+Plain Text
+1
+ConversationVM
+2
+ 
+3
+Conversation
+4
+ 
+5
+DisplayDialog
+6
+ 
+7
+DialogNode
+8
+ 
+9
+TalkToNPC
+Show more lines
+Moderate Risk
+
+Missing stable dialog IDs.
+
+Mitigation:
+
+Generate internal IDs if necessary.
+
+Low Risk
+
+Audio playback.
+
+Unity handles this easily through AudioSource.
+
+Current Estimate
+Playback Framework
+Plain Text
+1
+13 - 29 hours
+2
+ 
+Show more lines
+
+(Phases 1 + 2)
+
+Voice Infrastructure
+Plain Text
+1
+30 - 85 hours
+Show more lines
+
+(Phases 1-3)
+
+Complete UW1 Voice Pack
+
+Including:
+
+voice generation
+testing
+packaging
+documentation
+
+Estimated:
+
+Plain Text
+1
+80 - 200 hours
+Show more lines
+
+Most of this effort is content production rather than programming.
+
+Immediate Next Step
+Clone UnderworldExporter.
+Locate conversation manager.
+Identify dialog display function.
+Build VoiceManager prototype.
+Voice first NPC.
+Verify interrupt / pause / stop functionality.
+Add second NPC with different voice.
+Begin Qwen3-TTS voice pipeline.
